@@ -6,10 +6,13 @@ import {
   AlertTriangle,
   Send,
   ShieldCheck,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   ContractDocument,
   ExplanationTone,
+  RiskLevel,
   ScenarioItem,
 } from '../types/contract';
 
@@ -17,6 +20,13 @@ interface ScenarioSimulatorTabProps {
   contract: ContractDocument;
   tone: ExplanationTone;
   onJumpToClause: (clauseId: string) => void;
+}
+
+interface LiveAnswer {
+  question: string;
+  answer: string;
+  riskImplication: RiskLevel;
+  citedClauseIds: string[];
 }
 
 export function ScenarioSimulatorTab({
@@ -29,8 +39,9 @@ export function ScenarioSimulatorTab({
     contract.scenarios[0]?.id ?? ''
   );
   const [customQuestion, setCustomQuestion] = useState('');
-  const [matchedCustomNote, setMatchedCustomNote] = useState<string | null>(null);
-  const [matchedClauseId, setMatchedClauseId] = useState<string | null>(null);
+  const [isAsking, setIsAsking] = useState(false);
+  const [liveAnswer, setLiveAnswer] = useState<LiveAnswer | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
   const [selectedDiffId, setSelectedDiffId] = useState<string>(
     contract.versionDiffs[0]?.id ?? ''
   );
@@ -43,45 +54,68 @@ export function ScenarioSimulatorTab({
     contract.versionDiffs.find((d) => d.id === selectedDiffId) ??
     contract.versionDiffs[0];
 
-  const matchedClause = matchedClauseId
-    ? contract.clauses.find((c) => c.id === matchedClauseId) ?? null
-    : null;
-
-  const handleAskCustom = (e: FormEvent) => {
+  const handleAskCustom = async (e: FormEvent) => {
     e.preventDefault();
-    const query = customQuestion.trim().toLowerCase();
-    if (!query) return;
+    const trimmed = customQuestion.trim();
+    if (!trimmed || isAsking) return;
 
-    const match = contract.scenarios.find((s) =>
-      s.keywords.some((kw) => query.includes(kw))
-    );
+    setAskError(null);
+    setLiveAnswer(null);
+    setIsAsking(true);
 
-    if (match) {
-      setSelectedScenarioId(match.id);
-      setMatchedClauseId(null);
-      setMatchedCustomNote(`Matched "${customQuestion.trim()}" to the closest contract scenario below.`);
+    try {
+      const response = await fetch('/api/ask-scenario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: trimmed,
+          contractTitle: contract.title,
+          tone,
+          clauses: contract.clauses.map((c) => ({
+            id: c.id,
+            sectionNumber: c.sectionNumber,
+            title: c.title,
+            risk: c.risk,
+            fullText: c.fullText,
+          })),
+        }),
+      });
+
+      const data = (await response.json()) as {
+        answer?: string;
+        riskImplication?: RiskLevel;
+        citedClauseIds?: string[];
+        error?: string;
+      };
+
+      if (!response.ok) {
+        setAskError(
+          data.error || 'Unable to analyze this question right now. Please try again.'
+        );
+        return;
+      }
+
+      if (!data.answer) {
+        setAskError('No analysis text was returned. Please try again.');
+        return;
+      }
+
+      setLiveAnswer({
+        question: trimmed,
+        answer: data.answer,
+        riskImplication:
+          data.riskImplication === 'high' ||
+          data.riskImplication === 'caution' ||
+          data.riskImplication === 'safe'
+            ? data.riskImplication
+            : 'caution',
+        citedClauseIds: Array.isArray(data.citedClauseIds) ? data.citedClauseIds : [],
+      });
       setCustomQuestion('');
-      return;
-    }
-
-    const clauseMatch = contract.clauses.find(
-      (c) =>
-        c.title.toLowerCase().includes(query) ||
-        c.category.toLowerCase().includes(query) ||
-        c.fullText.toLowerCase().includes(query)
-    );
-
-    if (clauseMatch) {
-      setMatchedClauseId(clauseMatch.id);
-      setMatchedCustomNote(
-        `Matched "${customQuestion.trim()}" directly to Section ${clauseMatch.sectionNumber} (${clauseMatch.title}).`
-      );
-      setCustomQuestion('');
-    } else {
-      setMatchedClauseId(null);
-      setMatchedCustomNote(
-        'No direct keyword match in this sample contract. Try asking about late payment, portfolio use, templates, liability cap, confidentiality, or early termination.'
-      );
+    } catch {
+      setAskError('Network error while contacting the analysis server. Please try again.');
+    } finally {
+      setIsAsking(false);
     }
   };
 
@@ -132,7 +166,7 @@ export function ScenarioSimulatorTab({
 
       {subMode === 'simulator' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Guided Q&A Chips + Input */}
+          {/* Guided Q&A Chips + Live Custom Question Input */}
           <div className="lg:col-span-5 space-y-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
               <h3 className="text-sm font-semibold text-[#0F172A]">
@@ -140,15 +174,15 @@ export function ScenarioSimulatorTab({
               </h3>
               <div className="flex flex-col gap-2">
                 {contract.scenarios.map((scenario) => {
-                  const isActive = activeScenario?.id === scenario.id;
+                  const isActive = !liveAnswer && activeScenario?.id === scenario.id;
                   return (
                     <button
                       key={scenario.id}
                       type="button"
                       onClick={() => {
                         setSelectedScenarioId(scenario.id);
-                        setMatchedCustomNote(null);
-                        setMatchedClauseId(null);
+                        setLiveAnswer(null);
+                        setAskError(null);
                       }}
                       className={`text-left rounded-xl px-4 py-3 text-[13.5px] font-medium border transition-all flex items-center justify-between gap-2 ${
                         isActive
@@ -180,7 +214,7 @@ export function ScenarioSimulatorTab({
                   htmlFor="custom-scenario-input"
                   className="block text-xs font-medium text-slate-500 mb-2"
                 >
-                  Or test another scenario
+                  Ask a custom scenario question
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -188,15 +222,21 @@ export function ScenarioSimulatorTab({
                     type="text"
                     value={customQuestion}
                     onChange={(e) => setCustomQuestion(e.target.value)}
-                    placeholder="e.g. What if we cancel early?"
-                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-[#0F172A] placeholder:text-slate-400 focus:border-[#0F172A] focus:outline-none"
+                    disabled={isAsking}
+                    placeholder="e.g. Can they hire my employees?"
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-[#0F172A] placeholder:text-slate-400 focus:border-[#0F172A] focus:outline-none disabled:opacity-60"
                   />
                   <button
                     type="submit"
+                    disabled={isAsking || !customQuestion.trim()}
                     aria-label="Run scenario question"
-                    className="px-3 py-2 rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] transition-colors shrink-0"
+                    className="px-3 py-2 rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] transition-colors shrink-0 disabled:opacity-50"
                   >
-                    <Send className="h-3.5 w-3.5" />
+                    {isAsking ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 </div>
               </form>
@@ -204,85 +244,29 @@ export function ScenarioSimulatorTab({
           </div>
 
           {/* Evidence-Backed Answer Panel */}
-          <div className="lg:col-span-7">
-            {matchedClause ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5">
-                {matchedCustomNote && (
-                  <p className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                    {matchedCustomNote}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                    <span>
-                      Direct clause match · §{matchedClause.sectionNumber} · Page {matchedClause.page}
-                    </span>
-                  </div>
-                  <span
-                    className={`text-xs font-semibold ${
-                      matchedClause.risk === 'high'
-                        ? 'text-red-700'
-                        : matchedClause.risk === 'caution'
-                        ? 'text-amber-700'
-                        : 'text-emerald-700'
-                    }`}
-                  >
-                    {matchedClause.risk === 'high'
-                      ? 'High Risk'
-                      : matchedClause.risk === 'caution'
-                      ? 'Caution'
-                      : 'Safe'}
-                  </span>
-                </div>
-
-                <h3 className="text-lg font-semibold text-[#0F172A]">
-                  {matchedClause.title}
-                </h3>
-
-                <p className="text-[15px] leading-relaxed text-slate-700">
-                  {matchedClause.summaries[tone]}
-                </p>
-
-                <blockquote className="rounded-lg bg-slate-50 border border-slate-200/80 px-4 py-3 font-legal text-[13px] leading-relaxed text-slate-700">
-                  &ldquo;{matchedClause.sourceQuote}&rdquo;
-                </blockquote>
-
-                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => onJumpToClause(matchedClause.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1E293B] transition-colors whitespace-nowrap"
-                  >
-                    <span>Highlight §{matchedClause.sectionNumber} in document</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMatchedClauseId(null);
-                      setMatchedCustomNote(null);
-                    }}
-                    className="text-xs font-medium text-slate-600 hover:text-[#0F172A] transition-colors"
-                  >
-                    Back to guided scenarios
-                  </button>
-                </div>
+          <div className="lg:col-span-7 space-y-4">
+            {askError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-4 py-3.5 flex items-start gap-2.5 text-sm text-red-800"
+              >
+                <AlertCircle className="h-4.5 w-4.5 text-red-600 shrink-0 mt-0.5" />
+                <span>{askError}</span>
               </div>
-            ) : activeScenario && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5">
-                {matchedCustomNote && (
-                  <p className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                    {matchedCustomNote}
-                  </p>
-                )}
+            )}
 
+            {isAsking ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 flex items-center gap-3 text-sm text-slate-600">
+                <Loader2 className="h-4.5 w-4.5 animate-spin text-[#0F172A] shrink-0" />
+                <span>Checking relevant clauses and drafting a citation-backed answer...</span>
+              </div>
+            ) : liveAnswer ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
                   <div className="flex items-center gap-2 text-xs text-slate-500">
                     <ShieldCheck className="h-4 w-4 text-emerald-600" />
                     <span>
-                      Evidence-backed answer ·{' '}
+                      Live citation-backed analysis ·{' '}
                       {tone === 'plain'
                         ? 'Plain English'
                         : tone === 'business'
@@ -292,48 +276,117 @@ export function ScenarioSimulatorTab({
                   </div>
                   <span
                     className={`text-xs font-semibold ${
-                      activeScenario.riskImplication === 'high'
+                      liveAnswer.riskImplication === 'high'
                         ? 'text-red-700'
-                        : activeScenario.riskImplication === 'caution'
+                        : liveAnswer.riskImplication === 'caution'
                         ? 'text-amber-700'
                         : 'text-emerald-700'
                     }`}
                   >
-                    {activeScenario.riskImplication === 'high'
+                    {liveAnswer.riskImplication === 'high'
                       ? 'High Exposure Scenario'
-                      : 'Moderate Caution Scenario'}
+                      : liveAnswer.riskImplication === 'caution'
+                      ? 'Moderate Caution Scenario'
+                      : 'Low Risk Scenario'}
                   </span>
                 </div>
 
                 <h3 className="text-lg font-semibold text-[#0F172A]">
-                  {activeScenario.question}
+                  {liveAnswer.question}
                 </h3>
 
-                <p className="text-[15px] leading-relaxed text-slate-700">
-                  {activeScenario.answers[tone]}
+                <p className="text-[15px] leading-relaxed text-slate-700 whitespace-pre-line">
+                  {liveAnswer.answer}
                 </p>
 
-                {/* Inline Citation Links */}
-                <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                  <span className="text-xs font-medium text-slate-500 block">
-                    Supporting contract citations (click to highlight source text)
-                  </span>
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-2">
-                    {activeScenario.citations.map((cit) => (
-                      <button
-                        key={cit.clauseId}
-                        type="button"
-                        onClick={() => onJumpToClause(cit.clauseId)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#0F172A] hover:text-white hover:border-[#0F172A] transition-colors whitespace-nowrap"
-                      >
-                        <span className="font-mono">{cit.sectionNumber}</span>
-                        <span>{cit.label}</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </button>
-                    ))}
+                    {liveAnswer.citedClauseIds.map((cid) => {
+                      const clause = contract.clauses.find((c) => c.id === cid);
+                      if (!clause) return null;
+                      return (
+                        <button
+                          key={cid}
+                          type="button"
+                          onClick={() => onJumpToClause(cid)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#0F172A] hover:text-white hover:border-[#0F172A] transition-colors whitespace-nowrap"
+                        >
+                          <span className="font-mono">§{clause.sectionNumber}</span>
+                          <span>{clause.title}</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                      );
+                    })}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setLiveAnswer(null)}
+                    className="text-xs font-medium text-slate-600 hover:text-[#0F172A] transition-colors whitespace-nowrap"
+                  >
+                    Back to guided scenarios
+                  </button>
                 </div>
               </div>
+            ) : (
+              activeScenario && (
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                      <span>
+                        Evidence-backed answer ·{' '}
+                        {tone === 'plain'
+                          ? 'Plain English'
+                          : tone === 'business'
+                          ? 'Business Summary'
+                          : 'Legal Analyst'}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold ${
+                        activeScenario.riskImplication === 'high'
+                          ? 'text-red-700'
+                          : activeScenario.riskImplication === 'caution'
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {activeScenario.riskImplication === 'high'
+                        ? 'High Exposure Scenario'
+                        : 'Moderate Caution Scenario'}
+                    </span>
+                  </div>
+
+                  <h3 className="text-lg font-semibold text-[#0F172A]">
+                    {activeScenario.question}
+                  </h3>
+
+                  <p className="text-[15px] leading-relaxed text-slate-700">
+                    {activeScenario.answers[tone]}
+                  </p>
+
+                  {/* Inline Citation Links */}
+                  <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                    <span className="text-xs font-medium text-slate-500 block">
+                      Supporting contract citations (click to highlight source text)
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {activeScenario.citations.map((cit) => (
+                        <button
+                          key={cit.clauseId}
+                          type="button"
+                          onClick={() => onJumpToClause(cit.clauseId)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#0F172A] hover:text-white hover:border-[#0F172A] transition-colors whitespace-nowrap"
+                        >
+                          <span className="font-mono">{cit.sectionNumber}</span>
+                          <span>{cit.label}</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )
             )}
           </div>
         </div>
